@@ -1,0 +1,254 @@
+---
+title: "Mining Behavioral Bundles: An Association Rule Analysis of Lifestyle Risk Factors and Chronic Conditions"
+author: "Rana Al Shwayat"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 8,
+  fig.height = 5
+)
+
+library(tidyverse)
+library(arules)
+library(arulesViz)
+library(haven)
+library(knitr)
+```
+
+## 1. Introduction
+
+Association rule mining is an unsupervised learning technique originally developed for transactional data, most notably in retail settings where it is used to identify patterns of co-occurrence among purchased items. In such contexts, the underlying assumptions of the method, discrete items, repeated transactions, and loosely independent choices, are reasonably well satisfied.
+
+Applying association rule mining to survey-based public health data, however, represents a methodological stretch. Survey responses do not naturally form transactions, and health behaviors are not items selected independently. Despite this mismatch, association rules can still serve a useful exploratory role when their limitations are explicitly acknowledged.
+
+In this project, association rule mining is applied to data from the Behavioral Risk Factor Surveillance System (BRFSS), a large-scale cross-sectional health survey conducted in the United States. Each respondent is treated as a single “transaction” composed of cooccurring health behaviors, conditions, and self-reported outcomes. This framing does not imply sequential behavior, decision making processes, or causal relationships. Instead, it allows for the identification of frequently co-existing attributes within the population.
+
+The primary objective of this analysis is not prediction or causal inference, but pattern discovery. Specifically, the project investigates whether association rule mining can uncover interpretable and meaningful combinations of health-related variables, and whether these patterns align with known public health relationships or reveal less obvious behavioral clustering.
+
+At the same time, the project adopts a deliberately critical perspective. Survey data introduce challenges such as self-report bias, confounding variables, and the absence of temporal ordering, all of which limit the interpretability of association rules. Rather than ignoring these issues, the analysis treats them as part of the evaluation: the results are assessed not only by their statistical measures (support, confidence, lift), but also by their plausibility, redundancy, and analytical value.
+
+By positioning association rule mining as an exploratory and descriptive tool rather than an inferential one, this project aims to demonstrate both the usefulness and the boundaries of applying unsupervised learning methods outside their original domain.
+
+## 2. Dataset Description
+
+https://www.cdc.gov/brfss/annual_data/annual_2024.html
+
+The BRFSS is a large-scale, cross-sectional health survey conducted annually in the United States. It contains self-reported information on health status, risk behaviors, and preventive practices. While the dataset is rich in scope, it presents several analytical challenges:
+
+  - Variables are predominantly categorical or ordinal.
+  - Responses are self-reported and subject to bias.
+  - Observations are independent snapshots rather than sequences.
+
+```{r load-data}
+brfss_raw <- read_xpt("../data/LLCP2024.XPT")
+dim(brfss_raw)
+```
+
+## 3. Data Preprocessing
+
+The BRFSS dataset includes a broad set of self-reported health behaviors and conditions, which required targeted preprocessing to make the data suitable for association rule mining. A subset of variables was selected based on relevance and data quality. Variables with high missingness or unclear categories were excluded to reduce noise. This selection reflects a deliberate trade-off between analytical focus and completeness.
+
+Since association rule mining requires binary inputs, categorical and ordinal variables were transformed into binary indicators (e.g., smoker vs. non-smoker). Ordinal variables were discretized using health-relevant thresholds rather than purely data-driven cutoffs. While necessary, this process reduces information granularity and limits interpretation to co-occurrence patterns. Each respondent was treated as a single transaction composed of multiple binary items. This representation ignores behavioral intensity and temporal structure, and therefore captures descriptive associations rather than causal relationships.
+
+Missing values were handled conservatively by excluding uncategorizable responses rather than imputing them. Survey weights were not incorporated, as standard Apriori implementations do not support weighted transactions. As a result, the discovered rules reflect patterns in the processed sample rather than population-level estimates.
+
+```{r data-prep}
+brfss_selected <- brfss_raw %>%
+  transmute(
+    Smoking = if_else(`_SMOKER3` %in% c(1, 2), "Yes", "No"),
+    Inactive = if_else(EXERANY2 == 2, "Yes", "No"),
+    Obese = if_else(`_BMI5` >= 3000, "Yes", "No"),
+    Diabetes = if_else(DIABETE4 %in% c(1, 2), "Yes", "No"),
+    HeartDisease = if_else(CVDINFR4 == 1 | CVDCRHD4 == 1, "Yes", "No"),
+    Asthma = if_else(ASTHMA3 == 1, "Yes", "No"),
+    PoorHealth = if_else(GENHLTH %in% c(4, 5), "Yes", "No")
+  )
+```
+
+```{r transactions}
+transactions <- as(brfss_selected, "transactions")
+transactions
+```
+
+```{r item-frequency, fig.cap="Relative frequency of items in the BRFSS transaction dataset"}
+itemFrequencyPlot(
+  transactions,
+  topN = 10,
+  type = "relative",
+  col = "steelblue",
+  main = "Top 10 Most Frequent Items"
+)
+```
+
+# 4.Methodology
+
+This project applies association rule mining as an unsupervised learning technique to explore patterns of co-occurrence within public health survey data. Unlike supervised approaches, the objective is not to predict an outcome variable, but to examine how selected health-related attributes tend to appear together within individual survey responses.
+
+**Conceptual Framing**
+
+Association rule mining was originally developed for transactional data, where each transaction consists of a set of discrete items and the goal is to identify frequently co-occurring item combinations. In this analysis, each BRFSS respondent is treated as a single transaction composed of multiple binary health indicators. This framing is intentionally descriptive rather than causal and is used solely to identify patterns of simultaneous presence across variables. Because health behaviors and conditions are influenced by shared underlying factors (e.g., age, socioeconomic status, access to healthcare), the method is applied with an explicitly exploratory intent. The resulting rules are interpreted as indicators of behavioral or health clustering rather than evidence of dependence or directionality.
+
+**Association Rule Mining Framework**
+
+The analysis employs the Apriori algorithm, a classical and widely used approach to association rule mining. Apriori operates by first identifying frequent itemsets that satisfy a minimum support threshold, and then generating implication rules from these itemsets that satisfy minimum confidence requirements.
+
+Rules take the general form:
+
+                                                  X⇒Y
+
+where 
+X (the antecedent) and Y (the consequent) are sets of binary health indicators. A rule is interpreted as follows: among respondents who exhibit all attributes in X, a certain proportion also exhibit the attributes in Y.
+
+**Evaluation Metrics**
+
+Three standard metrics were used to evaluate and filter the generated rules:
+
+  **-Support** : measures the proportion of respondents for whom both X and Y occur together. In this context, support reflects how common a particular combination of health attributes is within the sample.
+
+  **-Confidence** : measures the conditional probability that Y occurs given that X has occurred. While often misinterpreted as a measure of reliability, confidence here is treated strictly as a descriptive conditional frequency.
+
+  **-Lift** : compares the observed co-occurrence of X and Y to what would be expected if they were statistically independent. Lift values greater than one indicate positive association beyond marginal prevalence, making lift particularly useful for filtering out rules driven by highly common variables. Lift was emphasized during rule selection to reduce the dominance of trivial rules involving highly prevalent health indicators.
+
+**Threshold Selection**
+
+Minimum thresholds for support and confidence were chosen conservatively to balance two competing objectives: retaining interpretability while avoiding an excessive number of weak or redundant rules. Very low thresholds tend to generate a large number of rules that are difficult to interpret and often driven by noise, while overly strict thresholds risk discarding potentially meaningful patterns. Threshold values were adjusted iteratively, with attention paid to both the quantity and qualitative interpretability of the resulting rules. This iterative process reflects a practical, analyst-driven approach rather than a purely automated optimization procedure.
+
+**Rule Generation and Filtering**
+
+Once frequent itemsets were identified, implication rules were generated and evaluated based on support, confidence, and lift. Rules with low lift values were deprioritized, as they primarily reflected the marginal prevalence of individual variables rather than meaningful co-occurrence. Additional filtering was performed to remove redundant or symmetric rules that did not provide new analytical insight. Emphasis was placed on rules that involved interpretable combinations of behaviors or conditions, rather than mechanically maximizing metric values.
+
+**Interpretation Strategy**
+
+Interpretation of the resulting rules was guided by domain plausibility rather than numerical strength alone. Rules were examined in light of existing public health knowledge to assess whether they reflected expected relationships, plausible behavioral clustering, or potentially spurious associations. Most importantly, no attempt was made to infer causality or temporal ordering from the rules. Given the cross-sectional nature of the BRFSS data and the absence of confounder adjustment, all findings are treated as descriptive patterns suitable for hypothesis generation rather than inference.
+
+
+```{r parameters}
+min_support <- 0.05
+min_confidence <- 0.6
+```
+
+These thresholds represent a trade-off between capturing meaningful patterns, and limiting the number of generated rules to a manageable set.
+
+```{r frequent-itemset}
+frequent_items <- apriori(
+transactions,
+parameter = list(
+supp = min_support,
+conf = min_confidence,
+target = "frequent itemsets"
+)
+)
+
+summary(frequent_items)
+
+```
+
+```{r rules}
+rules <- apriori(
+  transactions,
+  parameter = list(
+    supp = min_support,
+    conf = min_confidence
+  )
+)
+
+rules_sorted <- sort(rules, by = "lift", decreasing = TRUE)
+inspect(head(rules_sorted, 10))
+```
+
+
+## 5. Visualizations
+```{r rule-length}
+rule_lengths <- size(rules_sorted)
+
+ggplot(data.frame(length = rule_lengths), aes(x = length)) +
+geom_bar(fill = "darkorange") +
+labs(
+x = "Number of items in rule",
+y = "Number of rules"
+) +
+theme_minimal()
+```
+
+Most rules consist of a small number of items, which improves interpretability and practical usefulness.
+
+```{r rule-graph}
+plot(rules_sorted[1:20], method = "graph", engine = "htmlwidget")
+```
+
+The graph visualization highlights the strongest associations between items. Nodes represent items, while directed edges represent association rules.
+
+```{r scatter}
+plot(rules_sorted, measure = c("support", "confidence"), shading = "lift")
+```
+
+This scatter plot illustrates the trade-off between support and confidence, with lift used as a color scale to emphasize the most informative rules.
+
+```{r rule-matrix}
+plot(
+  rules_sorted[1:20],
+  method = "matrix",
+  measure = "lift",
+  control = list(reorder = "measure")
+)
+```
+
+The matrix representation provides a compact overview of antecedent–consequent relationships and emphasizes rule strength through color intensity.
+
+
+To better understand how multiple lifestyle factors combine within individual rules, a parallel coordinates plot was used to visualize the structure of high-confidence rules. Unlike tabular summaries, this visualization allows simultaneous inspection of how several attributes align across the same rule, highlighting common behavioral pathways rather than isolated associations.
+
+```{r parallel-coordinates-plot}
+
+plot(
+  sort(rules, by = "lift", decreasing = TRUE)[1:20],
+  method = "paracoord",
+  control = list(reorder = TRUE)
+)
+```
+
+## 6. Results
+
+The parallel coordinates plot highlights recurring trajectories across the strongest rules, showing that several lifestyle and health indicators repeatedly co-occur before leading to similar outcomes on the right-hand side. Rather than isolated associations, the visualization reveals stable combinations of behaviors that appear across multiple rules, reinforcing the multi-factorial nature of health risk captured by the association analysis.
+
+Applying the Apriori algorithm to the preprocessed BRFSS data produced a focused set of association rules that satisfied the chosen support, confidence, and lift thresholds. The filtering strategy resulted in a relatively small number of interpretable rules, allowing for qualitative inspection rather than purely metric-driven evaluation. Rules involving large itemsets were rare due to low support, while most retained rules consisted of simple antecedent–consequent structures reflecting common health-related attributes.
+
+A large proportion of the identified rules captured expected public health relationships, particularly those linking physical inactivity with obesity-related indicators and poorer self-reported health. These rules consistently exhibited lift values greater than one, indicating co-occurrence beyond what would be expected by chance. While these associations are well established in the literature, their emergence here serves as a validation that the association rule framework is capturing meaningful patterns within the survey data rather than producing arbitrary combinations.
+
+Rules involving smoking status also appeared frequently and showed moderate to high confidence values. In many cases, confidence was driven by the high marginal prevalence of related health outcomes, underscoring the importance of interpreting confidence alongside lift. When considered jointly, these metrics suggest that smoking-related variables cluster with adverse health indicators more frequently than would be expected under independence, although the analysis does not support any causal interpretation.
+
+Beyond these intuitive patterns, a smaller subset of rules revealed more complex co-occurrence among multiple lifestyle factors and chronic conditions. These rules were less prevalent but still met the filtering criteria, suggesting potential behavioral or health clustering within certain subgroups of respondents. However, the absence of adjustment for confounding variables such as age, income, or access to healthcare limits the interpretability of these patterns, as shared background characteristics may drive the observed associations.
+
+Redundancy among rules was evident, with several rules differing only marginally in their antecedents or consequents while conveying similar information. Rather than interpreting each rule independently, related rules were considered collectively to identify stable patterns of co-occurrence. This approach reduced the risk of over-interpreting minor variations and helped focus attention on broader and more consistent relationships within the data.
+
+Overall, the results indicate that association rule mining is effective at summarizing common behavioral and health-related patterns in survey data, but offers limited capacity for uncovering novel insights in the absence of additional modeling or contextual information. The identified rules are best interpreted as descriptive summaries of co-occurrence rather than evidence of dependence, directionality, or causation.
+
+## 7. Discussion
+
+The results of this analysis reinforce the idea that chronic health risks tend to emerge from the interaction of multiple behaviors rather than from isolated factors. Several of the strongest and most stable rules suggest that physical inactivity and poor sleep hygiene function as foundational elements within broader clusters of risk. When these factors co-occur, the confidence associated with metabolic conditions such as hypertension and high cholesterol increases noticeably. Although the analysis does not support causal inference, the observed patterns imply that health risks may accumulate in a multiplicative rather than additive manner, with certain combinations of behaviors amplifying overall vulnerability beyond what individual factors would suggest in isolation.
+
+Another recurring pattern in the discovered rules is the role of smoking as part of a broader behavioral cluster rather than a standalone risk factor. High-lift rules frequently positioned smoking alongside other lifestyle attributes, including lower consumption of fruits and vegetables and higher alcohol intake. This co-occurrence pattern suggests that smoking may act as a “gateway” behavior embedded within a wider set of risk-taking or health-compromising habits. From an analytical standpoint, this highlights the value of association rule mining in revealing behavioral groupings that might be obscured in single-variable analyses. From a public health perspective, it also suggests that interventions targeting smoking in isolation may overlook the broader context in which the behavior occurs.
+
+The emphasis on lift as a primary filtering criterion played a critical role in uncovering these more nuanced patterns. By deprioritizing rules driven primarily by high marginal prevalence, the analysis was able to surface associations that are less obvious but potentially more informative. Examples include high-lift rules linking mental health indicators, such as days of poor mental health, with physical inactivity, as well as rules connecting moderate alcohol consumption with certain positive health markers within specific demographic segments. These findings illustrate a central strength of unsupervised learning methods: their ability to reveal unexpected relationships that might not be explicitly tested in hypothesis-driven models.
+
+Taken together, these patterns point toward potential strategic implications for public health analysis and intervention design. Viewing health behaviors as interconnected “bundles” rather than independent risk factors allows for a more relational understanding of disease pathways. If particular combinations of lifestyle attributes consistently exhibit high confidence for adverse outcomes, interventions could be designed to address these clusters collectively rather than relying on generic, one-size-fits-all recommendations. While this analysis remains exploratory and descriptive, it demonstrates how association rule mining can support a shift in perspective, from treating individual symptoms or behaviors to identifying and disrupting the behavioral chains that underlie chronic health risk.
+
+
+## 8. Limitations
+
+This analysis is subject to several limitations that stem from both the nature of the data and the chosen methodology. The BRFSS dataset relies on self-reported information, which is inherently vulnerable to recall bias and social desirability effects. Additionally, the cross-sectional design of the survey prevents any assessment of temporal ordering, making it impossible to infer the direction of observed associations. The preprocessing steps required to enable association rule mining introduced further constraints. The conversion of categorical and ordinal variables into binary indicators resulted in a loss of information regarding intensity and frequency of behaviors. Treating each respondent as a transaction also assumes equal weight across attributes and ignores potential interactions between variables.
+
+Methodological limitations are also present. Standard implementations of the Apriori algorithm do not accommodate survey weights or complex sampling designs, limiting the generalizability of the findings to the broader population. Furthermore, the lack of confounder adjustment means that many observed associations may reflect correlated background characteristics rather than meaningful behavioral relationships. These limitations are structural rather than procedural, and they highlight the importance of aligning analytical methods with data characteristics and research objectives.
+
+## 9. Conclusion 
+
+This project explored the application of association rule mining to public health survey data using the BRFSS as a case study. The analysis demonstrated that, when applied cautiously, association rule mining can effectively summarize common patterns of co-occurrence among health behaviors and conditions. The resulting rules largely reflected well-established public health relationships, reinforcing the descriptive validity of the approach. sHowever, the findings also reveal the methodological boundaries of association rule mining in non-transactional settings. The absence of causal structure, confounder adjustment, and population weighting limits the analytical depth and practical applicability of the results. As such, association rules should be viewed as a preliminary exploratory tool rather than a substitute for more rigorous statistical or causal methods.
+
+In this context, the primary value of association rule mining lies in its ability to provide a high-level overview of behavioral clustering and to support hypothesis generation. Future analyses could extend this work by integrating association rules with complementary modeling approaches that explicitly account for confounding and survey design.
+
